@@ -1,5 +1,5 @@
 'use strict';
-const $=id=>document.getElementById(id), KEY='pressure-journal.v1';
+const $=id=>document.getElementById(id), KEY='pressure-journal.v1', BUILD='5';
 const pad=n=>String(n).padStart(2,'0');
 function localDate(d){return [d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')}
 function localTime(d){return pad(d.getHours())+':'+pad(d.getMinutes())}
@@ -11,6 +11,7 @@ function persist(next){if(storeError){toast('Не удалось прочита�
 const sorted=()=>[...rows].sort((a,b)=>b.when.localeCompare(a.when)||b.id.localeCompare(a.id));
 const el=(tag,cl,txt)=>{const node=document.createElement(tag);if(cl)node.className=cl;if(txt!==undefined)node.textContent=txt;return node};
 let active='records',period=30,editing=null,photo=null,crop={x:0,y:0,w:1,h:1},seq=0,busy=false,workerPromise=null;
+let manualFields=new Set();for(const id of ['sys','dia','pulse'])$(id).addEventListener('input',()=>manualFields.add(id));
 let timer;function toast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4200)}
 function panel(id){active=id;document.body.dataset.view=id;for(let v of ['records','stats','formPanel','settingsPanel'])$(v).hidden=(v!==id);$('chartBtn').classList.toggle('active',id==='stats');$('journalBtn').classList.toggle('active',id==='records');$('manualBtn').classList.toggle('active',id==='formPanel'&&!photo);window.scrollTo(0,0);if(id==='records')render();if(id==='stats')renderStats();}
 function closeForm(){seq++;busy=false;photo=null;clearPhoto();panel('records');}
@@ -28,7 +29,7 @@ function render(){
  let d='',g;for(const r of sorted()){const key=r.when.slice(0,10);if(d!==key){d=key;list.append(el('div','day',dayLabel(d)));g=el('div','daygroup');list.append(g)}const b=el('button','record');b.type='button';b.setAttribute('aria-label',r.when.replace('T',' ')+': '+r.sys+'/'+r.dia+(r.pulse===null?'':', пульс '+r.pulse)+'. Редактировать');const left=el('div');left.append(el('div','time',r.when.slice(11)));if(r.pulse!==null)left.append(el('span','pulsepill','♥ '+r.pulse+' уд/мин'));if(r.note)left.append(el('div','notePreview',r.note));const right=el('div');const val=el('div','values');val.append(el('span','',r.sys),el('span','slash','/'),el('span','',r.dia));right.append(val,el('div','valueLabels','SYS　　 DIA'));b.append(left,right,el('span','chev','›'));b.addEventListener('click',()=>openForm(r));g.append(b)}
 }
 function clearPhoto(){const img=$('preview');if(img.src.startsWith('blob:'))URL.revokeObjectURL(img.src);img.removeAttribute('src');$('photoTools').hidden=true;$('ocrStatus').textContent='';}
-function openForm(r=null){seq++;busy=false;editing=r?.id||null;photo=null;clearPhoto();$('formTitle').textContent=r?'Редактировать':'Новое измерение';$('sys').value=r?.sys??'';$('dia').value=r?.dia??'';$('pulse').value=r?.pulse??'';$('when').value=r?.when??nowField();$('note').value=r?.note??'';$('formNote').textContent='Введите показания прибора.';$('formError').textContent='';$('deleteEntry').hidden=!r;$('save').disabled=false;$('readCrop').disabled=false;panel('formPanel')}
+function openForm(r=null){manualFields.clear();seq++;busy=false;editing=r?.id||null;photo=null;clearPhoto();$('formTitle').textContent=r?'Редактировать':'Новое измерение';$('sys').value=r?.sys??'';$('dia').value=r?.dia??'';$('pulse').value=r?.pulse??'';$('when').value=r?.when??nowField();$('note').value=r?.note??'';$('formNote').textContent='Введите показания прибора.';$('formError').textContent='';$('deleteEntry').hidden=!r;$('save').disabled=false;$('readCrop').disabled=false;panel('formPanel')}
 $('entryForm').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const r={id:editing||crypto.randomUUID(),sys:Number($('sys').value),dia:Number($('dia').value),pulse:$('pulse').value===''?null:Number($('pulse').value),when:$('when').value,note:$('note').value.trim()};if(!valid(r)){$('formError').textContent='Проверьте цифры: верхнее должно быть больше нижнего. Укажите дату и время.';return}if(!editing&&rows.some(x=>x.when===r.when&&x.sys===r.sys&&x.dia===r.dia&&x.pulse===r.pulse)&&!confirm('Такое измерение уже есть. Сохранить ещё одно?'))return; if(persist([...rows.filter(x=>x.id!==r.id),r])){closeForm();toast('Измерение сохранено')}});
 $('deleteEntry').addEventListener('click',()=>{if(editing&&confirm('Удалить это измерение?')&&persist(rows.filter(r=>r.id!==editing))){closeForm();toast('Измерение удалено')}});
 function renderStats(){
@@ -182,16 +183,43 @@ async function recognizeIlluminated(source,token){
 }
 
 async function runOCR(){
- if(!photo||!$('preview').naturalWidth||busy)return;const token=++seq;busy=true;$('save').disabled=true;$('readCrop').disabled=true;$('ocrStatus').textContent='Распознаю…';$('sys').value='';$('dia').value='';$('pulse').value='';
+ if(!photo||!$('preview').naturalWidth||busy)return;const token=++seq;busy=true;$('save').disabled=true;$('readCrop').disabled=true;$('ocrStatus').textContent='Распознаю…';
  try{
  let source=canvasFromCrop(),c=grayCanvas(source),result=await recognizeIlluminated(canvasFromCrop(2000),token);if(token!==seq)return;if(!result)result=tryLCD(source);
  if(!result){let wr=await getWorker();if(token!==seq)return;await wr.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:6});let data=await wr.recognize(c);result=candidate(data.data);
  if(!result){await wr.setParameters({tessedit_pageseg_mode:11});data=await wr.recognize(c);result=candidate(data.data)}}
  if(token!==seq)return;
- if(result){$('sys').value=result.sys;$('dia').value=result.dia;$('pulse').value=result.pulse??'';$('ocrStatus').textContent=result.pulse===null?'Давление распознано. Пульс не виден: оставлен пустым. Сверьте цифры и сохраните.':'Цифры распознаны. Сверьте с экраном и нажмите «Сохранить».'}
+ if(result){for(const id of ['sys','dia','pulse'])if(!manualFields.has(id))$(id).value=result[id]??'';$('ocrStatus').textContent=manualFields.size?'Распознано. Ваши ручные поправки сохранены. Сверьте цифры.':result.pulse===null?'Давление распознано. Пульс не виден: оставлен пустым. Сверьте цифры и сохраните.':'Цифры распознаны. Сверьте с экраном и нажмите «Сохранить».'}
  else $('ocrStatus').textContent='Не удалось уверенно разобрать показания. Выделите рамкой только дисплей или введите цифры вручную.';
  }catch(e){if(token===seq)$('ocrStatus').textContent='Распознавание не загрузилось. Попробуйте ещё раз или введите цифры вручную.'}
  finally{if(token===seq){busy=false;$('save').disabled=false;$('readCrop').disabled=false}}
 }
 render();
-if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(async r=>{await navigator.serviceWorker.ready;$('offline').textContent='Офлайн-режим подготовлен. Фото распознаются на устройстве.';r.addEventListener('updatefound',()=>{$('offline').textContent='Доступна новая версия.'});$('update').onclick=async()=>{await r.update().catch(()=>{});if(r.waiting)r.waiting.postMessage('SKIP_WAITING');else location.reload()};let reloading=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloading&&active==='settingsPanel'){reloading=true;location.reload()}})}).catch(()=>{$('offline').textContent='Офлайн-кэш пока недоступен; записи сохраняются локально.'})}
+if(!$('build'))document.querySelector('.kicker').append(el('span','',' · Версия '+BUILD+' · Omron'));else $('build').textContent='· Версия '+BUILD+' · Omron';
+if('serviceWorker' in navigator){
+ const sw=navigator.serviceWorker;let registration=null,reloading=false,lastCheck=0,hadController=!!sw.controller;
+ function refreshPage(){if(reloading||active==='formPanel')return;reloading=true;location.replace(new URL('./?v='+BUILD+'&refresh='+Date.now(),location.href))}
+ sw.addEventListener('controllerchange',()=>{if(!hadController){hadController=true;return}if(active!=='formPanel'&&active!=='stats')refreshPage();else $('offline').textContent='Обновление готово. Откройте настройки после сохранения записи.'});
+ async function checkUpdate(manual=false){
+  if(!registration)return;lastCheck=Date.now();
+  if(manual){$('update').disabled=true;$('offline').textContent='Проверяю обновление…'}
+  try{
+   await registration.update();
+   const next=registration.installing||registration.waiting;
+   if(next){
+    next.postMessage('SKIP_WAITING');
+    if(manual)await new Promise(resolve=>{let timer=setTimeout(resolve,15000);const done=()=>{if(['activated','redundant'].includes(next.state)){clearTimeout(timer);resolve()}};next.addEventListener('statechange',done);done()});
+   }
+   if(manual)refreshPage();
+  }catch{$('offline').textContent='Сеть недоступна. Предыдущая версия и записи сохранены.'}
+  finally{if(manual)$('update').disabled=false;}
+ }
+ $('update').onclick=()=>checkUpdate(true);
+ sw.register('./sw.js',{updateViaCache:'none'}).then(async r=>{
+  registration=r;await sw.ready;
+  $('offline').textContent='Офлайн-режим подготовлен. Фото распознаются на устройстве.';
+  r.addEventListener('updatefound',()=>{$('offline').textContent='Доступна новая версия.'});
+  checkUpdate();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()-lastCheck>60000)checkUpdate()});
+ }).catch(()=>{$('offline').textContent='Офлайн-кэш пока недоступен; записи сохраняются локально.'});
+}
