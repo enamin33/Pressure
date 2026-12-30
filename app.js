@@ -1,0 +1,125 @@
+'use strict';
+const $=id=>document.getElementById(id), KEY='pressure-journal.v1';
+const pad=n=>String(n).padStart(2,'0');
+function localDate(d){return [d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')}
+function localTime(d){return pad(d.getHours())+':'+pad(d.getMinutes())}
+function nowField(){const d=new Date();return localDate(d)+'T'+localTime(d)}
+function valid(r){return r && typeof r.id==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r.when) && !isNaN(new Date(r.when)) && Number.isInteger(r.sys)&&r.sys>0&&r.sys<400&&Number.isInteger(r.dia)&&r.dia>0&&r.dia<400&&r.sys>r.dia&&(r.pulse===null||(Number.isInteger(r.pulse)&&r.pulse>0&&r.pulse<=300))&&typeof r.note==='string'&&r.note.length<=500;}
+let rows=[],storeError=false;
+try{const data=JSON.parse(localStorage.getItem(KEY)||'[]');if(!Array.isArray(data)||!data.every(valid))throw Error('Invalid data');rows=data;}catch(e){storeError=true;}
+function persist(next){if(storeError){toast('Не удалось прочитать хранилище. Текущие данные не перезаписаны.');return false}try{localStorage.setItem(KEY,JSON.stringify(next));rows=next;return true}catch(e){toast('Не удалось сохранить: проверьте свободное место и настройки браузера.');return false}}
+const sorted=()=>[...rows].sort((a,b)=>b.when.localeCompare(a.when)||b.id.localeCompare(a.id));
+const el=(tag,cl,txt)=>{const node=document.createElement(tag);if(cl)node.className=cl;if(txt!==undefined)node.textContent=txt;return node};
+let active='records',period=30,editing=null,photo=null,crop={x:0,y:0,w:1,h:1},seq=0,busy=false,workerPromise=null;
+let timer;function toast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4200)}
+function panel(id){active=id;for(let v of ['records','stats','formPanel','settingsPanel'])$(v).hidden=(v!==id);$('chartBtn').classList.toggle('active',id==='stats');$('journalBtn').classList.toggle('active',id==='records');$('manualBtn').classList.toggle('active',id==='formPanel'&&!photo);window.scrollTo(0,0);if(id==='records')render();if(id==='stats')renderStats();}
+function closeForm(){seq++;busy=false;photo=null;clearPhoto();panel('records');}
+function dayLabel(s){const dt=new Date(s+'T12:00');const today=localDate(new Date());let yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);return s===today?'Сегодня, '+dt.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}):s===localDate(yesterday)?'Вчера, '+dt.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}):dt.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'});}
+function render(){
+ const latest=sorted()[0], hero=$('summary');hero.replaceChildren();
+ if(!latest){hero.append(el('div','herolabel','ПОСЛЕДНЕЕ ИЗМЕРЕНИЕ'),el('div','heroempty','Начни с первого замера'),el('div','herofooter','Фото тонометра или ручной ввод'));}else{
+ hero.append(el('div','herolabel','ПОСЛЕДНЕЕ ИЗМЕРЕНИЕ'));const vals=el('div','herovals');vals.append(el('span','',latest.sys),el('b','','/'),el('span','',latest.dia),el('small','','мм рт. ст.'));hero.append(vals);
+ const ft=el('div','herofooter');ft.append(el('span','',dayLabel(latest.when.slice(0,10))+' · '+latest.when.slice(11)),el('span','',latest.pulse===null?'':'♥ '+latest.pulse+' уд/мин'));hero.append(ft)}
+ $('count').textContent=rows.length?rows.length+' зам.':'';
+ const list=$('list');list.replaceChildren();
+ if(storeError){list.append(el('p','error','Хранилище недоступно. Не очищайте данные сайта.'));return}
+ if(!rows.length){const empty=el('div','empty');empty.innerHTML='<svg viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="11"/><path d="M9 24h8l4-10 7 20 5-10h6"/></svg><h3>Здесь будет твоя история</h3><p class="small">Сфотографируй экран тонометра. Цифры заполнят поля, а ты проверишь и сохранишь запись.</p>';const b=el('button','primary','Сделать фото');b.addEventListener('click',()=>$('cameraInput').click());empty.append(b);list.append(empty);return}
+ let d='',g;for(const r of sorted()){const key=r.when.slice(0,10);if(d!==key){d=key;list.append(el('div','day',dayLabel(d)));g=el('div','daygroup');list.append(g)}const b=el('button','record');b.type='button';b.setAttribute('aria-label',r.when.replace('T',' ')+': '+r.sys+'/'+r.dia+(r.pulse===null?'':', пульс '+r.pulse)+'. Редактировать');const left=el('div');left.append(el('div','time',r.when.slice(11)));if(r.pulse!==null)left.append(el('span','pulsepill','♥ '+r.pulse+' уд/мин'));if(r.note)left.append(el('div','notePreview',r.note));const right=el('div');const val=el('div','values');val.append(el('span','',r.sys),el('span','slash','/'),el('span','',r.dia));right.append(val,el('div','valueLabels','SYS　　 DIA'));b.append(left,right,el('span','chev','›'));b.addEventListener('click',()=>openForm(r));g.append(b)}
+}
+function clearPhoto(){const img=$('preview');if(img.src.startsWith('blob:'))URL.revokeObjectURL(img.src);img.removeAttribute('src');$('photoTools').hidden=true;$('ocrStatus').textContent='';}
+function openForm(r=null){seq++;busy=false;editing=r?.id||null;photo=null;clearPhoto();$('formTitle').textContent=r?'Редактировать':'Новое измерение';$('sys').value=r?.sys??'';$('dia').value=r?.dia??'';$('pulse').value=r?.pulse??'';$('when').value=r?.when??nowField();$('note').value=r?.note??'';$('formNote').textContent='Введите показания прибора.';$('formError').textContent='';$('deleteEntry').hidden=!r;$('save').disabled=false;panel('formPanel')}
+$('entryForm').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const r={id:editing||crypto.randomUUID(),sys:Number($('sys').value),dia:Number($('dia').value),pulse:$('pulse').value===''?null:Number($('pulse').value),when:$('when').value,note:$('note').value.trim()};if(!valid(r)){$('formError').textContent='Проверьте цифры: верхнее должно быть больше нижнего. Укажите дату и время.';return}if(!editing&&rows.some(x=>x.when===r.when&&x.sys===r.sys&&x.dia===r.dia&&x.pulse===r.pulse)&&!confirm('Такое измерение уже есть. Сохранить ещё одно?'))return; if(persist([...rows.filter(x=>x.id!==r.id),r])){closeForm();toast('Измерение сохранено')}});
+$('deleteEntry').addEventListener('click',()=>{if(editing&&confirm('Удалить это измерение?')&&persist(rows.filter(r=>r.id!==editing))){closeForm();toast('Измерение удалено')}});
+function renderStats(){
+ const start=new Date();start.setHours(0,0,0,0);start.setDate(start.getDate()-period+1);const data=sorted().filter(r=>!period||r.when.slice(0,10)>=localDate(start));
+ const a=$('averages');a.replaceChildren();
+ const mean=(v)=>v.length?Math.round(v.reduce((x,y)=>x+y,0)/v.length):null;
+ const make=(label,value)=>{let x=el('div','',label);x.append(el('strong','',value));a.append(x)}
+ make('Среднее',data.length?mean(data.map(r=>r.sys))+'/'+mean(data.map(r=>r.dia)):'—');
+ make('Минимум',data.length?Math.min(...data.map(r=>r.sys))+'/'+Math.min(...data.map(r=>r.dia)):'—');
+ make('Максимум',data.length?Math.max(...data.map(r=>r.sys))+'/'+Math.max(...data.map(r=>r.dia)):'—');
+ const days=new Map();[...data].reverse().forEach(r=>{let key=r.when.slice(0,10);if(!days.has(key))days.set(key,[]);days.get(key).push(r)});
+ const points=[...days.entries()].map(([date,v])=>({date,sys:mean(v.map(r=>r.sys)),dia:mean(v.map(r=>r.dia)),pulse:mean(v.filter(r=>r.pulse!==null).map(r=>r.pulse))}));
+ drawChart($('chart'),points,['sys','dia'],['#326e95','#258783'],230);drawChart($('pulsechart'),points,['pulse'],['#c45468'],180);
+}
+function drawChart(svg,pts,keys,colors,h){
+ svg.replaceChildren();let vv=pts.flatMap(p=>keys.map(k=>p[k]).filter(v=>v!==null));
+ const sn=(tag,atts,txt)=>{let e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(let [k,v] of Object.entries(atts))e.setAttribute(k,v);if(txt!==undefined)e.textContent=txt;svg.append(e);return e};
+ if(!vv.length){sn('text',{x:180,y:h/2,'text-anchor':'middle',fill:'#718a94','font-size':14},'Пока нет измерений за этот период');return}
+ const min=Math.max(0,Math.floor((Math.min(...vv)-8)/20)*20),max=Math.max(min+40,Math.ceil((Math.max(...vv)+8)/20)*20);
+ const l=35,r=345,t=13,b=h-30,y=v=>b-(v-min)/(max-min)*(b-t),ts=pts.map(p=>Date.parse(p.date+'T12:00:00')),span=Math.max(1,ts.at(-1)-ts[0]),x=i=>pts.length===1?(l+r)/2:l+(ts[i]-ts[0])/span*(r-l);
+ const step=(max-min)>120?40:20;for(let v=min;v<=max;v+=step){sn('line',{x1:l,x2:r,y1:y(v),y2:y(v),stroke:'#dce6e9','stroke-width':1});sn('text',{x:l-5,y:y(v)+4,'text-anchor':'end',fill:'#657f89','font-size':10},v)}
+ keys.forEach((key,j)=>{let segments=[],seg=[];pts.forEach((p,i)=>{if(p[key]===null){if(seg.length)segments.push(seg);seg=[]}else seg.push([x(i),y(p[key]),p]);});if(seg.length)segments.push(seg);for(let s of segments){sn('polyline',{points:s.map(q=>q[0]+','+q[1]).join(' '),stroke:colors[j],fill:'none','stroke-width':2.4,'stroke-linecap':'round','stroke-linejoin':'round'});for(let [px,py,p] of s){let c=sn('circle',{cx:px,cy:py,r:3.3,fill:colors[j]});let title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=p.date+': '+p[key];c.append(title)}}});
+ let labels=pts.length<=4?pts.map((_,i)=>i):[0,Math.round((pts.length-1)/2),pts.length-1];let last=-100;for(let i of labels){let px=x(i);if(px-last<37)continue;last=px;sn('text',{x:px,y:h-10,'text-anchor':i===0&&pts.length>1?'start':i===pts.length-1&&pts.length>1?'end':'middle',fill:'#657f89','font-size':11},pts[i].date.slice(8)+'.'+pts[i].date.slice(5,7))}
+}
+$('period').addEventListener('click',e=>{let b=e.target.closest('button[data-days]');if(!b)return;period=Number(b.dataset.days);[...$('period').children].forEach(x=>x.classList.toggle('selected',x===b));renderStats()});
+function download(name,content,type){let url=URL.createObjectURL(new Blob([content],{type}));let a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
+$('exportJson').onclick=()=>download('pressure-'+localDate(new Date())+'.json',JSON.stringify({version:1,records:rows},null,2),'application/json');
+const csv=s=>'"'+String(s).replace(/"/g,'""')+'"';
+$('exportCsv').onclick=()=>download('pressure-'+localDate(new Date())+'.csv','\uFEFFДата;Время;Верхнее;Нижнее;Пульс;Заметка\r\n'+sorted().map(r=>[r.when.slice(0,10),r.when.slice(11),r.sys,r.dia,r.pulse??'',csv(/^[=+@\-\t\r]/.test(r.note)?"'"+r.note:r.note)].join(';')).join('\r\n'),'text/csv;charset=utf-8');
+$('importJson').onclick=()=>$('jsonInput').click();$('jsonInput').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;try{if(f.size>15000000)throw Error();let j=JSON.parse(await f.text());if(j.version!==1||!Array.isArray(j.records)||!j.records.every(valid))throw Error();let known=new Set(rows.map(r=>r.id)),add=j.records.filter(r=>{if(known.has(r.id))return false;known.add(r.id);return true});if(!confirm('Добавить '+add.length+' записей? Существующие останутся.'))return;if(persist([...rows,...add])){render();$('backupStatus').textContent='Добавлено '+add.length+' записей.'}}catch{$('backupStatus').textContent='Файл не является корректной резервной копией.'}};
+$('journalBtn').onclick=()=>{seq++;busy=false;panel('records')};$('chartBtn').onclick=()=>{seq++;busy=false;panel('stats')};$('manualBtn').onclick=()=>openForm();$('cameraBtn').onclick=()=>$('cameraInput').click();$('galleryBtn').onclick=()=>$('galleryInput').click();$('settings').onclick=()=>{seq++;busy=false;panel('settingsPanel')};$('showRecords').onclick=()=>panel('records');$('closeSettings').onclick=()=>panel('records');$('cancel').onclick=closeForm;$('recapture').onclick=()=>$('cameraInput').click();
+for(const id of ['cameraInput','galleryInput'])$(id).onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;openForm();let token=seq;photo=f;$('photoTools').hidden=false;$('formNote').textContent='Проверьте цифры по фото перед сохранением.';$('ocrStatus').textContent='Открываю изображение…';try{let im=$('preview');im.src=URL.createObjectURL(f);await im.decode();if(seq!==token)return;crop={x:0,y:0,w:1,h:1};drawCrop();await runOCR();}catch{$('ocrStatus').textContent='Не удалось открыть фото. Попробуйте JPEG или PNG либо введите цифры вручную.';}};
+function imageArea(){const im=$('preview'),r=im.getBoundingClientRect(),ratio=im.naturalWidth/im.naturalHeight,rr=r.width/r.height;let w=rr>ratio?r.height*ratio:r.width,h=rr>ratio?r.height:r.width/ratio;return {x:r.left+(r.width-w)/2,y:r.top+(r.height-h)/2,w,h,relx:(r.width-w)/2,rely:(r.height-h)/2}}
+function drawCrop(){if(!$('preview').naturalWidth)return;const a=imageArea(),r=$('cropRect');r.style.left=(a.relx+crop.x*a.w)+'px';r.style.top=(a.rely+crop.y*a.h)+'px';r.style.width=(crop.w*a.w)+'px';r.style.height=(crop.h*a.h)+'px'}
+let drag=null;function fraction(e){let a=imageArea();return{x:Math.min(1,Math.max(0,(e.clientX-a.x)/a.w)),y:Math.min(1,Math.max(0,(e.clientY-a.y)/a.h))}}
+$('photoPreview').addEventListener('pointerdown',e=>{if(!$('preview').naturalWidth)return;drag=fraction(e);$('photoPreview').setPointerCapture(e.pointerId)});
+$('photoPreview').addEventListener('pointermove',e=>{if(!drag)return;let p=fraction(e);if(Math.abs(p.x-drag.x)<.02||Math.abs(p.y-drag.y)<.02)return;crop={x:Math.min(p.x,drag.x),y:Math.min(p.y,drag.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};drawCrop()});
+$('photoPreview').addEventListener('pointerup',()=>drag=null);$('photoPreview').addEventListener('pointercancel',()=>drag=null);window.addEventListener('resize',drawCrop);
+$('readCrop').onclick=()=>runOCR();
+function canvasFromCrop(){const im=$('preview'),c=document.createElement('canvas');let sw=Math.max(1,im.naturalWidth*crop.w),sh=Math.max(1,im.naturalHeight*crop.h),scale=Math.min(2,1300/Math.max(sw,sh));c.width=Math.max(1,Math.round(sw*scale));c.height=Math.max(1,Math.round(sh*scale));c.getContext('2d').drawImage(im,im.naturalWidth*crop.x,im.naturalHeight*crop.y,sw,sh,0,0,c.width,c.height);return c}
+function grayCanvas(c){let d=document.createElement('canvas');d.width=c.width;d.height=c.height;let x=d.getContext('2d',{willReadFrequently:true});x.drawImage(c,0,0);let im=x.getImageData(0,0,d.width,d.height),a=im.data,hist=new Array(256).fill(0);for(let i=0;i<a.length;i+=4){let g=Math.round(.299*a[i]+.587*a[i+1]+.114*a[i+2]);a[i]=a[i+1]=a[i+2]=g;hist[g]++}let lo=0,hi=255,count=0,N=d.width*d.height;while(lo<254&&count<N*.045)count+=hist[lo++];count=0;while(hi>1&&count<N*.045)count+=hist[hi--];let den=Math.max(20,hi-lo);for(let i=0;i<a.length;i+=4){let g=Math.max(0,Math.min(255,(a[i]-lo)*255/den));a[i]=a[i+1]=a[i+2]=g}x.putImageData(im,0,0);return d}
+function candidate(data){
+ const candidates=(data.words||[]).filter(w=>/^\d{2,3}$/.test(w.text?.trim()||'')).map(w=>({v:Number(w.text),h:w.bbox.y1-w.bbox.y0,y:(w.bbox.y0+w.bbox.y1)/2,x:w.bbox.x0,confidence:w.confidence??0})).filter(w=>w.v>0&&w.v<400);
+ const sorted=[...candidates].sort((a,b)=>b.h-a.h);let trio=null,best=-1;
+ for(let i=0;i<Math.min(sorted.length,12);i++)for(let j=i+1;j<Math.min(sorted.length,12);j++)for(let k=j+1;k<Math.min(sorted.length,12);k++){
+ let g=[sorted[i],sorted[j],sorted[k]].sort((a,b)=>a.y-b.y);if(g[1].y-g[0].y<Math.min(g[0].h,g[1].h)*.6||g[2].y-g[1].y<Math.min(g[1].h,g[2].h)*.6)continue;let [a,b,c]=g;if(a.v<=b.v||c.v>300)continue;let score=g.reduce((s,z)=>s+Math.max(0,z.confidence)+z.h*.8,0)-Math.abs(a.x-b.x)*.16-Math.abs(b.x-c.x)*.12;if(score>best){best=score;trio={sys:a.v,dia:b.v,pulse:c.v,raw:g.map(z=>z.v).join(' / '),source:'OCR'}}}
+ if(trio)return trio;
+ let lines=(data.text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean),v=lines.map(x=>x.match(/\b\d{2,3}\b/g)).filter(x=>x?.length===1).map(x=>Number(x[0]));
+ if(v.length===3&&v[0]>v[1]&&v[0]<400&&v[1]>0&&v[2]>0&&v[2]<=300)return {sys:v[0],dia:v[1],pulse:v[2],source:'OCR'};
+ return null;
+}
+async function getWorker(){if(!workerPromise){workerPromise=Tesseract.createWorker('eng',1,{workerPath:'./worker.min.js',corePath:'./',langPath:'./',workerBlobURL:false,logger:m=>{if(active==='formPanel'&&busy)$('ocrStatus').textContent=(m.status==='recognizing text'?'Распознаю цифры…':'Подготавливаю распознавание…')+(m.progress?(' '+Math.round(m.progress*100)+'%'):'')}}).catch(e=>{workerPromise=null;throw e})}return workerPromise}
+// 7-segment meter support: three large separate rows, with segment-mask matching.
+const SEG={'1111110':0,'0110000':1,'1101101':2,'1111001':3,'0110011':4,'1011011':5,'1011111':6,'1110000':7,'1111111':8,'1111011':9};
+function segments(c){
+ const w=c.width,h=c.height,x=c.getContext('2d',{willReadFrequently:true}),d=x.getImageData(0,0,w,h).data;
+ const hist=Array(256).fill(0),g=new Uint8Array(w*h);for(let i=0;i<g.length;i++){g[i]=Math.round((d[4*i]+d[4*i+1]+d[4*i+2])/3);hist[g[i]]++}let total=g.length,sum=hist.reduce((s,n,i)=>s+n*i,0),s=0,n=0,bt=0,th=125;for(let i=0;i<255;i++){n+=hist[i];s+=i*hist[i];if(n===0||n===total)continue;let f=n*(total-n)*(s/n-(sum-s)/(total-n))**2;if(f>bt){bt=f;th=i}}
+ const p=(i,j)=>i>=0&&j>=0&&i<w&&j<h&&g[j*w+i]<th+1;
+ function bands(vals,cut,gap){let out=[],a=-1,last=-1;for(let i=0;i<vals.length;i++){if(vals[i]>=cut){if(a<0)a=i;else if(i-last>gap){out.push([a,last+1]);a=i}last=i}}if(a>=0)out.push([a,last+1]);return out}
+ let row=Array.from({length:h},(_,j)=>{let n=0;for(let i=0;i<w;i++)if(p(i,j))n++;return n});
+ let rows=bands(row,Math.max(2,Math.round(w*.026)),Math.max(3,Math.round(h*.025))).filter(([a,b])=>b-a>=h*.075&&b-a<h*.51);
+ if(rows.length<3||rows.length>7)return null;
+ let readings=[];
+ for(let [y0,y1] of rows){
+ let H=y1-y0,cols=Array.from({length:w},(_,i)=>{let count=0;for(let j=y0;j<y1;j++)if(p(i,j))count++;return count});
+ let boxes=bands(cols,Math.max(2,H*.07),Math.max(2,Math.round(H*.045))).filter(([a,b])=>b-a>=H*.07&&b-a<=H*.9);
+ let digits=[];
+ for(let [x0,x1] of boxes){
+ let top=y1,bot=y0;for(let i=x0;i<x1;i++)for(let j=y0;j<y1;j++)if(p(i,j)){top=Math.min(top,j);bot=Math.max(bot,j)}
+ let B=bot-top+1,W=x1-x0;if(B<H*.67||B<12)continue;
+ if(W/B<.22){digits.push({v:1,x:x0,h:B});continue}if(W/B>1.0)continue;
+ function area(cx,cy,rx,ry){let yes=0,n=0;for(let i=Math.max(x0,Math.floor(x0+(cx-rx)*W));i<Math.min(x1,Math.ceil(x0+(cx+rx)*W));i++)for(let j=Math.max(top,Math.floor(top+(cy-ry)*B));j<Math.min(bot+1,Math.ceil(top+(cy+ry)*B));j++){n++;if(p(i,j))yes++}return yes/Math.max(1,n)}
+ let probs=[area(.5,.08,.22,.07),area(.90,.27,.09,.13),area(.90,.73,.09,.13),area(.5,.92,.22,.07),area(.10,.73,.09,.13),area(.10,.27,.09,.13),area(.5,.50,.22,.07)];
+ let scores=Object.entries(SEG).map(([mask,v])=>({v,err:probs.reduce((sum,z,i)=>sum+(mask[i]==='1'?1-z:z)**2,0)})).sort((a,b)=>a.err-b.err);
+ if(scores[0].err<1.24&&scores[1].err-scores[0].err>.13)digits.push({v:scores[0].v,x:x0,h:B});
+ }
+ if(digits.length===2||digits.length===3)readings.push({value:Number(digits.map(d=>d.v).join('')),h:H});
+ }
+ if(readings.length===3&&readings[0].value>readings[1].value&&readings[0].value<400&&readings[1].value>0&&readings[2].value>0&&readings[2].value<=300)return{sys:readings[0].value,dia:readings[1].value,pulse:readings[2].value,source:'LCD'};
+ return null
+}
+async function runOCR(){
+ if(!photo||!$('preview').naturalWidth||busy)return;const token=++seq;busy=true;$('save').disabled=true;$('readCrop').disabled=true;$('ocrStatus').textContent='Распознаю…';$('sys').value='';$('dia').value='';$('pulse').value='';
+ try{
+ let c=grayCanvas(canvasFromCrop()),lcd=segments(c),result=lcd;
+ if(!result){let wr=await getWorker();if(token!==seq)return;await wr.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:6});let data=await wr.recognize(c);result=candidate(data.data);
+ if(!result){await wr.setParameters({tessedit_pageseg_mode:11});data=await wr.recognize(c);result=candidate(data.data)}}
+ if(token!==seq)return;
+ if(result){$('sys').value=result.sys;$('dia').value=result.dia;$('pulse').value=result.pulse;$('ocrStatus').textContent='Цифры распознаны. Сверьте с экраном и нажмите «Сохранить».'}
+ else $('ocrStatus').textContent='Не удалось уверенно разобрать три числа. Выделите рамкой только дисплей или введите цифры вручную.';
+ }catch(e){if(token===seq)$('ocrStatus').textContent='Распознавание не загрузилось. Попробуйте ещё раз или введите цифры вручную.'}
+ finally{if(token===seq){busy=false;$('save').disabled=false;$('readCrop').disabled=false}}
+}
+render();
+if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(async r=>{await navigator.serviceWorker.ready;$('offline').textContent='Офлайн-режим подготовлен. Фото распознаются на устройстве.';r.addEventListener('updatefound',()=>{$('offline').textContent='Доступна новая версия.'});$('update').onclick=async()=>{await r.update().catch(()=>{});if(r.waiting)r.waiting.postMessage('SKIP_WAITING');else location.reload()};let reloading=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!reloading&&active==='settingsPanel'){reloading=true;location.reload()}})}).catch(()=>{$('offline').textContent='Офлайн-кэш пока недоступен; записи сохраняются локально.'})}
