@@ -89,7 +89,7 @@ function segments(c){
  const p=(i,j)=>i>=0&&j>=0&&i<w&&j<h&&g[j*w+i]<th+1;
  function bands(vals,cut,gap){let out=[],a=-1,last=-1;for(let i=0;i<vals.length;i++){if(vals[i]>=cut){if(a<0)a=i;else if(i-last>gap){out.push([a,last+1]);a=i}last=i}}if(a>=0)out.push([a,last+1]);return out}
  let row=Array.from({length:h},(_,j)=>{let n=0;for(let i=0;i<w;i++)if(p(i,j))n++;return n});
- let rows=bands(row,Math.max(2,Math.round(w*.026)),Math.max(3,Math.round(h*.025))).filter(([a,b])=>b-a>=h*.075&&b-a<h*.51);
+ let rows=bands(row,Math.max(2,Math.round(w*.047),Math.max(...row)*.13),Math.max(3,Math.round(h*.013))).filter(([a,b])=>b-a>=h*.075&&b-a<h*.51);
  if(rows.length<3||rows.length>7)return null;
  let readings=[];
  for(let [y0,y1] of rows){
@@ -110,10 +110,24 @@ function segments(c){
  if(readings.length===3&&readings[0].value>readings[1].value&&readings[0].value<400&&readings[1].value>0&&readings[2].value>0&&readings[2].value<=300)return{sys:readings[0].value,dia:readings[1].value,pulse:readings[2].value,source:'LCD'};
  return null
 }
+function subCanvas(source,x,y,w,h){const c=document.createElement('canvas');c.width=Math.round(source.width*w);c.height=Math.round(source.height*h);c.getContext('2d').drawImage(source,source.width*x,source.height*y,c.width,c.height,0,0,c.width,c.height);return c}
+function screenCrop(source){
+ const w=source.width,h=source.height,ctx=source.getContext('2d',{willReadFrequently:true}),d=ctx.getImageData(0,0,w,h).data,step=Math.max(2,Math.round(Math.min(w,h)/170));let bins=new Map(),n=0;
+ for(let j=0;j<h;j+=step)for(let i=0;i<w;i+=step){n++;let k=(j*w+i)*4,r=d[k],g=d[k+1],b=d[k+2],hi=Math.max(r,g,b),lo=Math.min(r,g,b);if(hi-lo<15||hi>245||lo<60||g<r-5||g< b-18)continue;let key=(r>>4)*256+(g>>4)*16+(b>>4);if(!bins.has(key))bins.set(key,{n:0,x:[],y:[]});let z=bins.get(key);z.n++;z.x.push(i);z.y.push(j)}
+ let z=[...bins.values()].sort((a,b)=>b.n-a.n)[0];if(!z||z.n<n*.09)return null;z.x.sort((a,b)=>a-b);z.y.sort((a,b)=>a-b);let q=Math.floor(z.n*.012),l=z.x[q]/w,r=z.x[z.n-1-q]/w,t=z.y[q]/h,b=z.y[z.n-1-q]/h;if(r-l<.25||b-t<.3)return null;return {x:l,y:t,w:r-l,h:b-t}
+}
+function tryLCD(source){
+ let result=segments(grayCanvas(source));if(result)return result;
+ let screen=screenCrop(source),versions=[];
+ if(screen){let {x,y,w,h}=screen;versions.push(subCanvas(source,x,y,w,h),subCanvas(source,x+w*.23,y,w*.69,h),subCanvas(source,x+w*.15,y,w*.72,h));}
+ versions.push(subCanvas(source,.12,.10,.76,.80),subCanvas(source,.28,.13,.54,.66),subCanvas(source,.20,.13,.53,.70));
+ for(let canvas of versions){result=segments(grayCanvas(canvas));if(result)return result}
+ return null
+}
 async function runOCR(){
  if(!photo||!$('preview').naturalWidth||busy)return;const token=++seq;busy=true;$('save').disabled=true;$('readCrop').disabled=true;$('ocrStatus').textContent='Распознаю…';$('sys').value='';$('dia').value='';$('pulse').value='';
  try{
- let c=grayCanvas(canvasFromCrop()),lcd=segments(c),result=lcd;
+ let source=canvasFromCrop(),c=grayCanvas(source),lcd=tryLCD(source),result=lcd;
  if(!result){let wr=await getWorker();if(token!==seq)return;await wr.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:6});let data=await wr.recognize(c);result=candidate(data.data);
  if(!result){await wr.setParameters({tessedit_pageseg_mode:11});data=await wr.recognize(c);result=candidate(data.data)}}
  if(token!==seq)return;
