@@ -68,7 +68,7 @@ $('photoPreview').addEventListener('pointerdown',e=>{if(!$('preview').naturalWid
 $('photoPreview').addEventListener('pointermove',e=>{if(!drag)return;let p=fraction(e);if(Math.abs(p.x-drag.x)<.02||Math.abs(p.y-drag.y)<.02)return;crop={x:Math.min(p.x,drag.x),y:Math.min(p.y,drag.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};drawCrop()});
 $('photoPreview').addEventListener('pointerup',()=>drag=null);$('photoPreview').addEventListener('pointercancel',()=>drag=null);window.addEventListener('resize',drawCrop);
 $('readCrop').onclick=()=>runOCR();
-function canvasFromCrop(){const im=$('preview'),c=document.createElement('canvas');let sw=Math.max(1,im.naturalWidth*crop.w),sh=Math.max(1,im.naturalHeight*crop.h),scale=Math.min(2,1300/Math.max(sw,sh));c.width=Math.max(1,Math.round(sw*scale));c.height=Math.max(1,Math.round(sh*scale));c.getContext('2d').drawImage(im,im.naturalWidth*crop.x,im.naturalHeight*crop.y,sw,sh,0,0,c.width,c.height);return c}
+function canvasFromCrop(maxSize=1300){const im=$('preview'),c=document.createElement('canvas');let sw=Math.max(1,im.naturalWidth*crop.w),sh=Math.max(1,im.naturalHeight*crop.h),scale=Math.min(2,maxSize/Math.max(sw,sh));c.width=Math.max(1,Math.round(sw*scale));c.height=Math.max(1,Math.round(sh*scale));c.getContext('2d').drawImage(im,im.naturalWidth*crop.x,im.naturalHeight*crop.y,sw,sh,0,0,c.width,c.height);return c}
 function grayCanvas(c){let d=document.createElement('canvas');d.width=c.width;d.height=c.height;let x=d.getContext('2d',{willReadFrequently:true});x.drawImage(c,0,0);let im=x.getImageData(0,0,d.width,d.height),a=im.data,hist=new Array(256).fill(0);for(let i=0;i<a.length;i+=4){let g=Math.round(.299*a[i]+.587*a[i+1]+.114*a[i+2]);a[i]=a[i+1]=a[i+2]=g;hist[g]++}let lo=0,hi=255,count=0,N=d.width*d.height;while(lo<254&&count<N*.045)count+=hist[lo++];count=0;while(hi>1&&count<N*.045)count+=hist[hi--];let den=Math.max(20,hi-lo);for(let i=0;i<a.length;i+=4){let g=Math.max(0,Math.min(255,(a[i]-lo)*255/den));a[i]=a[i+1]=a[i+2]=g}x.putImageData(im,0,0);return d}
 function candidate(data){
  const candidates=(data.words||[]).filter(w=>/^\d{2,3}$/.test(w.text?.trim()||'')).map(w=>({v:Number(w.text),h:w.bbox.y1-w.bbox.y0,y:(w.bbox.y0+w.bbox.y1)/2,x:w.bbox.x0,confidence:w.confidence??0})).filter(w=>w.v>0&&w.v<400);
@@ -124,15 +124,72 @@ function tryLCD(source){
  for(let canvas of versions){result=segments(grayCanvas(canvas));if(result)return result}
  return null
 }
+// Bright cyan, connected glyphs on reflective dark displays, including
+// horizontal two-number screens. Extract shape masks, not any fixed readings.
+function illuminatedGroups(source,threshold=0){
+ const w=source.width,h=source.height,n=w*h,rgba=source.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
+ const tags=new Int32Array(n),stack=new Int32Array(n),components=[];
+ for(let p=0;p<n;p++){const k=p*4,r=rgba[k],g=rgba[k+1],b=rgba[k+2];if(r>70&&b>135&&b-r>15+threshold&&g-r>6+threshold*.45)tags[p]=-1}
+ let next=0;
+ for(let p=0;p<n;p++){
+  if(tags[p]!==-1)continue;let id=++next,head=0,tail=1,minX=w,minY=h,maxX=0,maxY=0;stack[0]=p;tags[p]=id;
+  while(head<tail){const q=stack[head++],y=Math.floor(q/w),x=q-y*w;minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const xx=x+dx,yy=y+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;const u=yy*w+xx;if(tags[u]===-1){tags[u]=id;stack[tail++]=u}}
+  }
+  const W=maxX-minX+1,H=maxY-minY+1,fill=tail/(W*H);
+  if(H<Math.max(12,h*.012)||H>h*.94||W/H<.12||W/H>.92||fill<.13||fill>.91||tail<36||minX===0||maxX===w-1||minY===0||maxY===h-1)continue;
+  components.push({id,x:minX,y:minY,w:W,h:H,cx:(minX+maxX)/2,cy:(minY+maxY)/2,area:tail});
+ }
+ let parts=components.sort((a,b)=>b.h-a.h).slice(0,75),best=null,bestScore=0;
+ // Find similarly sized characters on a shared perspective-slanted baseline.
+ for(let i=0;i<parts.length;i++)for(let j=i+1;j<parts.length;j++){
+  const a=parts[i],b=parts[j],H=(a.h+b.h)/2,dx=b.cx-a.cx;if(Math.abs(dx)<H*1.4||Math.abs(dx)>H*14||Math.min(a.h,b.h)<Math.max(a.h,b.h)*.67)continue;
+  let slope=(b.cy-a.cy)/dx;if(Math.abs(slope)>.57)continue;
+  let line=parts.filter(z=>z.h>H*.67&&z.h<H*1.40&&Math.abs(z.cy-a.cy-slope*(z.cx-a.cx))<H*.24).sort((p,q)=>p.x-q.x);
+  let groups=[];for(let z of line){let g=groups.at(-1),prev=g?.at(-1);if(!prev||z.x-prev.x-prev.w>H*.68){groups.push([z])}else if(z.x>=prev.x+prev.w*.70)g.push(z);}
+  for(let k=0;k<groups.length-1;k++){
+   let g1=groups[k],g2=groups[k+1];if(![2,3].includes(g1.length)||![2,3].includes(g2.length))continue;
+   const space=g2[0].x-g1.at(-1).x-g1.at(-1).w;if(space>H*4.5||space<H*.68)continue;
+   const gs=[g1,g2].flat(),mean=gs.reduce((s,o)=>s+o.h,0)/gs.length;
+   if(gs.some(z=>Math.abs(z.h-mean)>mean*.30))continue;
+   let score=mean*(gs.length===5?1.13:1)*(gs.length===6?1.08:1)-gs.reduce((s,z)=>s+Math.abs(z.cy-a.cy-slope*(z.cx-a.cx)),0)*.15;
+   if(score>bestScore){bestScore=score;best=[g1,g2]}
+  }
+ }
+ if(!best)return null;
+ // Recompose isolated glyph silhouettes as dark-on-white, aligned upright.
+ // Use OCR to identify digits; geometry alone never supplies a measurement.
+ function groupCanvas(group){
+  const c=document.createElement('canvas'),gh=100,gap=10,pad=20,widths=group.map(z=>Math.max(6,Math.round(gh*z.w/z.h)));
+  c.width=pad*2+widths.reduce((s,v)=>s+v,0)+gap*(group.length-1);c.height=gh+pad*2;
+  const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);let pos=pad;
+  group.forEach((z,i)=>{const glyph=document.createElement('canvas');glyph.width=z.w;glyph.height=z.h;const gx=glyph.getContext('2d'),im=gx.createImageData(z.w,z.h);for(let y=0;y<z.h;y++)for(let x=0;x<z.w;x++){const k=(y*z.w+x)*4,v=tags[(z.y+y)*w+z.x+x]===z.id?0:255;im.data[k]=im.data[k+1]=im.data[k+2]=v;im.data[k+3]=255;}gx.putImageData(im,0,0);ctx.drawImage(glyph,pos,pad,widths[i],gh);pos+=widths[i]+gap});
+  return c;
+ }
+ return best.map(g=>({canvas:groupCanvas(g),singles:g.map(z=>groupCanvas([z])),length:g.length}));
+}
+async function recognizeIlluminated(source,token){
+ let groupSets=[illuminatedGroups(source,0),illuminatedGroups(source,10)].filter(Boolean);let results=[];
+ for(const groups of groupSets){
+  if(token!==seq)return null;
+  const wr=await getWorker();if(token!==seq)return null;await wr.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:7});
+  const vals=[];for(const g of groups){if(token!==seq)return null;let read=null;for(const mode of [7,8]){await wr.setParameters({tessedit_pageseg_mode:mode});let {data}=await wr.recognize(g.canvas);let t=data.text.trim();if(/^\d{2,3}$/.test(t)&&t.length===g.length&&data.confidence>=55){read=Number(t);break}}if(read===null){let digits='';for(const cv of g.singles){let digit=null;for(const mode of [10,13,8]){await wr.setParameters({tessedit_pageseg_mode:mode});let {data}=await wr.recognize(cv);let t=data.text.trim();if(/^\d$/.test(t)&&data.confidence>=45){digit=t;break}}if(digit===null){digits='';break}digits+=digit}if(digits.length===g.length)read=Number(digits)}if(read===null){vals.length=0;break;}vals.push(read);}
+  if(vals.length===2&&vals[0]>vals[1]&&vals[0]<400&&vals[1]>0)results.push(vals);
+ }
+ if(!results.length)return null;
+ if(results.some(v=>v[0]!==results[0][0]||v[1]!==results[0][1]))return null;
+ return {sys:results[0][0],dia:results[0][1],pulse:null,source:'illuminated-horizontal'};
+}
+
 async function runOCR(){
  if(!photo||!$('preview').naturalWidth||busy)return;const token=++seq;busy=true;$('save').disabled=true;$('readCrop').disabled=true;$('ocrStatus').textContent='Распознаю…';$('sys').value='';$('dia').value='';$('pulse').value='';
  try{
- let source=canvasFromCrop(),c=grayCanvas(source),lcd=tryLCD(source),result=lcd;
+ let source=canvasFromCrop(),c=grayCanvas(source),result=await recognizeIlluminated(canvasFromCrop(2000),token);if(token!==seq)return;if(!result)result=tryLCD(source);
  if(!result){let wr=await getWorker();if(token!==seq)return;await wr.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:6});let data=await wr.recognize(c);result=candidate(data.data);
  if(!result){await wr.setParameters({tessedit_pageseg_mode:11});data=await wr.recognize(c);result=candidate(data.data)}}
  if(token!==seq)return;
- if(result){$('sys').value=result.sys;$('dia').value=result.dia;$('pulse').value=result.pulse;$('ocrStatus').textContent='Цифры распознаны. Сверьте с экраном и нажмите «Сохранить».'}
- else $('ocrStatus').textContent='Не удалось уверенно разобрать три числа. Выделите рамкой только дисплей или введите цифры вручную.';
+ if(result){$('sys').value=result.sys;$('dia').value=result.dia;$('pulse').value=result.pulse??'';$('ocrStatus').textContent=result.pulse===null?'Давление распознано. Пульс не виден: оставлен пустым. Сверьте цифры и сохраните.':'Цифры распознаны. Сверьте с экраном и нажмите «Сохранить».'}
+ else $('ocrStatus').textContent='Не удалось уверенно разобрать показания. Выделите рамкой только дисплей или введите цифры вручную.';
  }catch(e){if(token===seq)$('ocrStatus').textContent='Распознавание не загрузилось. Попробуйте ещё раз или введите цифры вручную.'}
  finally{if(token===seq){busy=false;$('save').disabled=false;$('readCrop').disabled=false}}
 }
